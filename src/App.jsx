@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from "react";
+// App.jsx
+import React, { useState, useEffect, useCallback, useRef } from "react";
 
 const API_KEY = "JyBWsZYApyii8ApEybNVGKWd";
 const BASE_URL = "https://api.bestbuy.com/v1/products";
@@ -7,43 +8,86 @@ function App() {
   const [query, setQuery] = useState("");
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
   const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [seenSkus] = useState(new Set()); // No duplicates
 
-  // ---------- Debounce ----------
+  const observer = useRef();
+
+  // Debounce search
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(query), 500);
     return () => clearTimeout(timer);
   }, [query]);
 
-  // ---------- Fetch ----------
-  const fetchProducts = useCallback(async () => {
-    if (!debouncedQuery.trim()) {
-      setProducts([]);
-      return;
-    }
+  // Reset on new search
+  useEffect(() => {
+    setProducts([]);
+    setPage(1);
+    setHasMore(true);
+    seenSkus.clear();
+  }, [debouncedQuery]);
 
-    setLoading(true);
+  // Fetch products
+  const fetchProducts = useCallback(async (pageNum = 1, append = false) => {
+    if (!debouncedQuery.trim() || !hasMore) return;
+
+    const isLoadingMore = append;
+    if (!isLoadingMore) setLoading(true);
+    else setLoadingMore(true);
+
     try {
-      // NOTE: `search=` must be inside the parentheses and URL‑encoded
       const term = encodeURIComponent(debouncedQuery.trim());
-      const url = `${BASE_URL}(search=${term}&customerReviewAverage>=4&customerReviewCount>50)?show=name,sku,images,regularPrice,salePrice&sort=name.asc&pageSize=12&format=json&apiKey=${API_KEY}`;
+      const url = `${BASE_URL}(search=${term}&digital=false&customerReviewAverage>=4&customerReviewCount>10)?show=name,sku,images,regularPrice,salePrice&sort=bestSellingRank.asc&page=${pageNum}&pageSize=12&format=json&apiKey=${API_KEY}`;
+
+      console.log("API URL:", url); // Debug: Copy-paste to browser
 
       const res = await fetch(url);
       const data = await res.json();
-      setProducts(data.products || []);
+      const newProducts = data.products || [];
+
+      // Filter duplicates
+      const uniqueNew = newProducts.filter(p => {
+        if (seenSkus.has(p.sku)) return false;
+        seenSkus.add(p.sku);
+        return true;
+      });
+
+      setProducts(prev => append ? [...prev, ...uniqueNew] : uniqueNew);
+      setHasMore(newProducts.length === 12 && data.total > pageNum * 12);
+      setPage(pageNum + 1);
     } catch (e) {
-      console.error(e);
+      console.error("API Error:", e);
       setProducts([]);
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
-  }, [debouncedQuery]);
+  }, [debouncedQuery, hasMore]);
 
+  // Initial load
   useEffect(() => {
-    fetchProducts();
-  }, [fetchProducts]);
+    if (debouncedQuery) {
+      fetchProducts(1, false);
+    }
+  }, [debouncedQuery, fetchProducts]);
 
-  // ---------- Helpers ----------
+  // Infinite scroll
+  const lastProductRef = useCallback(node => {
+    if (loadingMore) return;
+    if (observer.current) observer.current.disconnect();
+
+    observer.current = new IntersectionObserver(entries => {
+      if (entries[0].isIntersecting && hasMore) {
+        fetchProducts(page, true);
+      }
+    });
+
+    if (node) observer.current.observe(node);
+  }, [loadingMore, hasMore, page, fetchProducts]);
+
   const getImage = (imgs) => {
     if (!imgs?.length) return "https://via.placeholder.com/300?text=No+Image";
     const primary = imgs.find((i) => i.primary);
@@ -52,7 +96,6 @@ function App() {
 
   const fmt = (n) => `$${Number(n).toFixed(2)}`;
 
-  // ---------- UI ----------
   return (
     <div className="max-w-7xl mx-auto p-4">
       <h1 className="text-3xl font-bold text-center mb-4">Best Buy Product Search</h1>
@@ -67,30 +110,31 @@ function App() {
         />
       </div>
 
-      {loading && (
-        <div className="text-center py-12 text-gray-500">Searching…</div>
+      {loading && !loadingMore && (
+        <div className="text-center py-12 text-gray-500">Searching products...</div>
       )}
 
       {!loading && debouncedQuery && products.length === 0 && (
         <div className="text-center py-12 text-gray-500">
-          No results for "<strong>{debouncedQuery}</strong>"
+          No results for "<strong>{debouncedQuery}</strong>". Check console for API URL.
         </div>
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
-        {products.map((p) => {
+        {products.map((p, index) => {
           const savings = p.regularPrice - p.salePrice;
           const hasDiscount = savings > 0;
+          const ref = index === products.length - 1 ? lastProductRef : null;
 
           return (
             <div
+              ref={ref}
               key={p.sku}
               className="group relative bg-white rounded-2xl shadow-sm hover:shadow-lg transition-all duration-300 cursor-pointer overflow-hidden"
               onClick={() =>
                 window.open(`https://www.bestbuy.com/site/${p.sku}/p`, "_blank")
               }
             >
-              {/* Discount badge */}
               {hasDiscount && (
                 <div className="absolute top-3 left-3 z-10">
                   <span className="bg-red-600 text-white text-xs font-bold px-3 py-1.5 rounded-full shadow-md">
@@ -99,7 +143,6 @@ function App() {
                 </div>
               )}
 
-              {/* Heart */}
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -122,7 +165,6 @@ function App() {
                 </svg>
               </button>
 
-              {/* Image */}
               <div className="bg-gradient-to-b from-gray-50 to-gray-100 p-8">
                 <img
                   src={getImage(p.images)}
@@ -132,7 +174,6 @@ function App() {
                 />
               </div>
 
-              {/* Info */}
               <div className="p-4">
                 <h3 className="text-sm font-medium text-gray-900 line-clamp-2 leading-tight mb-2">
                   {p.name}
@@ -153,6 +194,16 @@ function App() {
           );
         })}
       </div>
+
+      {loadingMore && (
+        <div className="flex justify-center py-8">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+        </div>
+      )}
+
+      {!hasMore && products.length > 0 && (
+        <div className="text-center py-8 text-gray-500">No more products</div>
+      )}
     </div>
   );
 }
